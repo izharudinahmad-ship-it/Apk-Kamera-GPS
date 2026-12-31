@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Kamera Timestamp</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;color:#fff;font-family:system-ui,Roboto,Arial,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+header{display:flex;gap:8px;align-items:center;padding:calc(8px + env(safe-area-inset-top)) 10px 8px}
+select,button{font:inherit;color:#fff;background:#222;border:1px solid #444;border-radius:8px;padding:8px 10px}
+select{flex:1;min-width:0}
+main{flex:1;position:relative;min-height:0}
+canvas,#hasil{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#status{position:absolute;top:8px;left:8px;right:8px;text-align:center;font-size:13px;background:rgba(0,0,0,.6);border-radius:8px;padding:6px;white-space:pre-line}
+#status:empty{display:none}
+footer{display:flex;justify-content:space-around;align-items:center;padding:12px 10px calc(12px + env(safe-area-inset-bottom))}
+#jepret{width:70px;height:70px;border-radius:50%;background:#fff;border:5px solid #888}
+#jepret:disabled{opacity:.3}
+.besar{flex:1;margin:0 6px;padding:14px;font-weight:600}
+#simpan{background:#ffd400;color:#000;border-color:#ffd400}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <select id="res" aria-label="Resolusi foto">
+    <option value="1280">Rendah (1280 px)</option>
+    <option value="1920" selected>Sedang (1920 px)</option>
+    <option value="2560">Tinggi (2560 px)</option>
+    <option value="4096">Maksimal (sesuai kamera)</option>
+  </select>
+  <button id="edit">✏️ Alamat</button>
+  <button id="pasang" hidden>⬇️ Instal</button>
+</header>
+<main>
+  <canvas id="view"></canvas>
+  <img id="hasil" alt="Hasil foto" hidden>
+  <div id="status">Menyiapkan kamera…</div>
+</main>
+<footer id="modeKamera">
+  <button id="gps">📍 Perbarui</button>
+  <button id="jepret" aria-label="Ambil foto" disabled></button>
+  <button id="balik">🔄 Balik</button>
+</footer>
+<footer id="modeHasil" hidden>
+  <button id="ulang" class="besar">Foto Ulang</button>
+  <button id="simpan" class="besar">Simpan ke Galeri</button>
+</footer>
+</div>
+<video id="video" playsinline muted autoplay style="position:absolute;width:1px;height:1px;opacity:0"></video>
+<script>
+const $=id=>document.getElementById(id);
+const video=$('video'),view=$('view'),ctx=view.getContext('2d');
+let stream=null,facing='environment',lines=['Mencari lokasi…'],manual=false,pos=null,lastPos=null,lastReq=0,busy=false,blob=null,url=null,msg={cam:'Menyiapkan kamera…',gps:''};
+
+function status(k,t){msg[k]=t;$('status').textContent=[msg.cam,msg.gps].filter(Boolean).join('\n')}
+
+async function startCamera(){
+  stopCamera();
+  status('cam','Menyiapkan kamera…');
+  const size=+$('res').value;
+  try{
+    if(!navigator.mediaDevices) throw {name:'Insecure'};
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:size},height:{ideal:Math.round(size*3/4)}}});
+    video.srcObject=stream;
+    await video.play();
+    status('cam','');
+    $('jepret').disabled=false;
+  }catch(e){
+    status('cam',e.name==='Insecure'?'Kamera butuh alamat https://':e.name==='NotAllowedError'?'Izin kamera ditolak. Aktifkan di pengaturan browser.':'Kamera tidak bisa dibuka ('+e.name+')');
+  }
+}
+function stopCamera(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream=null;$('jepret').disabled=true;
+}
+
+const two=n=>String(n).padStart(2,'0');
+function wrap(c,text,max){
+  const out=[];let cur='';
+  for(const w of text.split(' ')){
+    const t=cur?cur+' '+w:w;
+    if(cur&&c.measureText(t).width>max){out.push(cur);cur=w}else cur=t;
+  }
+  if(cur) out.push(cur);
+  return out;
+}
+function drawStamp(c,W,H){
+  const u=Math.min(W,H)/100,m=u*3.5,d=new Date();
+  const jam=two(d.getHours())+':'+two(d.getMinutes());
+  const tgl=two(d.getDate())+'/'+two(d.getMonth()+1)+'/'+two(d.getFullYear()%100);
+  const fs=u*3.8,lh=fs*1.3,font=s=>'700 '+s+'px system-ui,Roboto,Arial,sans-serif';
+  c.font=font(fs);
+  const addr=lines.flatMap(l=>wrap(c,l,W*0.82));
+  c.textBaseline='alphabetic';c.textAlign='left';c.lineJoin='round';
+  const text=(t,y,s)=>{c.font=font(s);c.lineWidth=s*0.22;c.strokeStyle='#000';c.strokeText(t,m,y);c.fillStyle='#fff';c.fillText(t,m,y)};
+  let y=H-m;
+  for(let i=addr.length-1;i>=0;i--){text(addr[i],y,fs);y-=lh}
+  text(tgl,y,u*4.6);
+  y-=u*6;
+  const ts=u*8.5,pad=u*2;
+  c.font=font(ts);
+  const bw=c.measureText(jam).width+pad*2,bh=ts*1.2;
+  c.fillStyle='#ffd400';c.fillRect(m,y-bh,bw,bh);
+  c.fillStyle='#000';c.textBaseline='middle';c.fillText(jam,m+pad,y-bh/2+ts*0.04);
+}
+
+function render(){
+  const vw=video.videoWidth,vh=video.videoHeight;
+  if(stream&&vw&&!blob){
+    const k=Math.min(1,1280/Math.max(vw,vh)),w=Math.round(vw*k),h=Math.round(vh*k);
+    if(view.width!==w||view.height!==h){view.width=w;view.height=h}
+    ctx.save();
+    if(facing==='user'){ctx.translate(w,0);ctx.scale(-1,1)}
+    ctx.drawImage(video,0,0,w,h);
+    ctx.restore();
+    drawStamp(ctx,w,h);
+  }
+  requestAnimationFrame(render);
+}
+
+function capture(){
+  const vw=video.videoWidth,vh=video.videoHeight;
+  if(!vw) return;
+  const k=Math.min(1,+$('res').value/Math.max(vw,vh));
+  const c=document.createElement('canvas');
+  c.width=Math.round(vw*k);c.height=Math.round(vh*k);
+  const x=c.getContext('2d');
+  x.save();
+  if(facing==='user'){x.translate(c.width,0);x.scale(-1,1)}
+  x.drawImage(video,0,0,c.width,c.height);
+  x.restore();
+  drawStamp(x,c.width,c.height);
+  c.toBlob(b=>{
+    if(!b) return status('cam','Gagal mengambil foto, coba resolusi lebih rendah.');
+    blob=b;url=URL.createObjectURL(b);
+    $('hasil').src=url;$('hasil').hidden=false;view.hidden=true;
+    $('modeKamera').hidden=true;$('modeHasil').hidden=false;
+    status('cam','Ukuran foto: '+c.width+' × '+c.height+' px');
+  },'image/jpeg',0.92);
+}
+function retake(){
+  URL.revokeObjectURL(url);blob=null;
+  $('hasil').hidden=true;view.hidden=false;
+  $('modeKamera').hidden=false;$('modeHasil').hidden=true;
+  status('cam','');
+}
+async function save(){
+  const d=new Date(),name='Foto_'+d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_'+two(d.getHours())+two(d.getMinutes())+two(d.getSeconds())+'.jpg';
+  const file=new File([blob],name,{type:'image/jpeg'});
+  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(ios&&navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file]})}catch(e){}
+    return;
+  }
+  const a=document.createElement('a');a.href=url;a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  status('cam','Foto diunduh: cek Galeri atau folder Download.');
+}
+
+// Lokasi
+function jarak(a,b){
+  const r=Math.PI/180,x=(b.longitude-a.longitude)*r*Math.cos((a.latitude+b.latitude)*r/2),y=(b.latitude-a.latitude)*r;
+  return Math.hypot(x,y)*6371000;
+}
+function susunAlamat(g){
+  const a=g.admin||{};
+  const jalan=g.street||(g.type==='street'?g.name:'')||'';
+  const desa=a.level7||g.locality||g.district||'';
+  const kec=a.level6||'';
+  const kab=a.level5||g.county||g.city||'';
+  const pre=(label,v,re)=>v?(re.test(v)?v:label+' '+v):'';
+  return [
+    jalan,
+    [pre('Desa',desa,/^(desa|kel)/i),pre('Kec.',kec,/^kec/i)].filter(Boolean).join(', '),
+    pre('Kab.',kab,/^(kab|kota)/i)
+  ].filter(Boolean);
+}
+async function lookup(force){
+  if(!pos||manual||busy) return;
+  const now=Date.now();
+  if(now-lastReq<10000) return;
+  if(!force&&lastPos&&jarak(lastPos,pos)<25) return;
+  busy=true;lastReq=now;
+  const p=pos;
+  try{
+    const r=await fetch('https://nominatim.openstreetmap.org/reverse?format=geocodejson&addressdetails=1&zoom=18&accept-language=id&lat='+p.latitude+'&lon='+p.longitude);
+    if(!r.ok) throw new Error(r.status);
+    const j=await r.json();
+    const l=susunAlamat(j.features[0].properties.geocoding);
+    if(manual) return;
+    if(!l.length) throw new Error('kosong');
+    lines=l;lastPos=p;
+    status('gps','');
+  }catch(e){
+    if(!lastPos&&!manual) lines=[p.latitude.toFixed(6)+', '+p.longitude.toFixed(6)];
+    status('gps','Alamat belum didapat, cek internet.');
+  }finally{busy=false}
+}
+function startGps(){
+  if(!navigator.geolocation){lines=['Lokasi tidak didukung'];return}
+  navigator.geolocation.watchPosition(p=>{
+    pos=p.coords;
+    if(pos.accuracy>100) status('gps','Sinyal GPS lemah (±'+Math.round(pos.accuracy)+' m)');
+    else if(msg.gps.startsWith('Sinyal')) status('gps','');
+    lookup(false);
+  },e=>{
+    if(!pos&&!manual) lines=['Lokasi tidak tersedia'];
+    status('gps',e.code===1?'Izin lokasi ditolak. Aktifkan di pengaturan browser.':'GPS belum terbaca.');
+  },{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
+}
+setInterval(()=>lookup(false),5000);
+
+$('jepret').onclick=capture;
+$('ulang').onclick=retake;
+$('simpan').onclick=save;
+$('balik').onclick=()=>{facing=facing==='user'?'environment':'user';startCamera()};
+$('res').onchange=()=>{if(!blob) startCamera()};
+$('gps').onclick=()=>{manual=false;lastPos=null;lastReq=0;status('gps','Memperbarui lokasi…');if(pos) lookup(true)};
+$('edit').onclick=()=>{
+  const t=prompt('Koreksi alamat (pisahkan baris dengan ; ). Kosongkan untuk kembali otomatis.',lines.join('; '));
+  if(t===null) return;
+  if(t.trim()){manual=true;lines=t.split(';').map(s=>s.trim()).filter(Boolean);status('gps','Alamat diisi manual')}
+  else $('gps').click();
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden) stopCamera();else startCamera()});
+let prompter=null;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompter=e;$('pasang').hidden=false});
+addEventListener('appinstalled',()=>{$('pasang').hidden=true});
+$('pasang').onclick=async()=>{if(!prompter)return;prompter.prompt();await prompter.userChoice;prompter=null;$('pasang').hidden=true};
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+startCamera();startGps();render();
+</script>
+</body>
+</html>
