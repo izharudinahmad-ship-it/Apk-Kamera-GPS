@@ -76,7 +76,7 @@ async function startCamera(){
   const size=+$('res').value;
   try{
     if(!navigator.mediaDevices) throw {name:'Insecure'};
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(lensId&&facing==='environment'?{deviceId:{exact:lensId}}:{facingMode:{ideal:facing}}),width:{ideal:size},height:{ideal:Math.round(size*3/4)}}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(lensId&&facing==='environment'?{deviceId:{exact:lensId}}:{facingMode:{ideal:facing}}),width:{ideal:size},height:{ideal:Math.round(size*3/4)},resizeMode:'none'}});
     video.srcObject=stream;
     await video.play();
     status('cam','');
@@ -160,8 +160,13 @@ function angle(){
   return (phys-scr+720)%360;
 }
 // Gambar frame kamera (dengan crop zoom dan cermin kamera depan)
+// Area 3:4 (tegak) atau 4:3 (layar mendatar) di tengah frame kamera
+function dasar(){
+  const vw=video.videoWidth,vh=video.videoHeight,r=screen.height>=screen.width?3/4:4/3;
+  return vw/vh>r?{w:Math.round(vh*r),h:vh}:{w:vw,h:Math.round(vw/r)};
+}
 function drawFrame(c,w,h){
-  const vw=video.videoWidth,vh=video.videoHeight,sw=vw/crop,sh=vh/crop;
+  const vw=video.videoWidth,vh=video.videoHeight,b=dasar(),sw=b.w/crop,sh=b.h/crop;
   c.save();
   if(facing==='user'){c.translate(w,0);c.scale(-1,1)}
   c.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
@@ -182,7 +187,7 @@ async function fokus(e){
   const mode=['single-shot','continuous'].find(m=>modes.includes(m));
   if(!mode){status('cam','Kamera ini hanya mendukung fokus otomatis.');setTimeout(()=>{if(!blob)status('cam','')},2500);return}
   if(facing==='user') x=1-x;
-  const titik={x:0.5+(x-0.5)/crop,y:0.5+(y-0.5)/crop};
+  const b=dasar(),titik={x:0.5+(x-0.5)*b.w/video.videoWidth/crop,y:0.5+(y-0.5)*b.h/video.videoHeight/crop};
   try{await t.applyConstraints({advanced:[{focusMode:mode,pointsOfInterest:[titik]}]})}catch(err){}
 }
 const two=n=>String(n).padStart(2,'0');
@@ -218,7 +223,7 @@ function drawStamp(c,W,H){
 function render(){
   const vw=video.videoWidth,vh=video.videoHeight;
   if(stream&&vw&&!blob){
-    const k=Math.min(1,1280/Math.max(vw,vh)),w=Math.round(vw*k),h=Math.round(vh*k);
+    const b=dasar(),k=Math.min(1,1280/Math.max(b.w,b.h)),w=Math.round(b.w*k),h=Math.round(b.h*k);
     if(view.width!==w||view.height!==h){view.width=w;view.height=h}
     drawFrame(ctx,w,h);
     const r=angle(),W=r%180?h:w,H=r%180?w:h;
@@ -233,8 +238,8 @@ function render(){
 function capture(){
   const vw=video.videoWidth,vh=video.videoHeight;
   if(!vw) return;
-  const k=Math.min(1,+$('res').value/Math.max(vw,vh));
-  const w=Math.round(vw*k),hh=Math.round(vh*k),r=angle();
+  const b=dasar(),k=Math.min(1,+$('res').value/Math.max(b.w,b.h));
+  const w=Math.round(b.w*k),hh=Math.round(b.h*k),r=angle();
   const c=document.createElement('canvas');
   c.width=r%180?hh:w;c.height=r%180?w:hh;
   const x=c.getContext('2d');
