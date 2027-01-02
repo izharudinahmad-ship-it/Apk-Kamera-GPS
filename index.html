@@ -277,13 +277,13 @@ function jarak(a,b){
 function susunAlamat(g){
   const a=g.admin||{};
   const jalan=g.street||(g.type==='street'?g.name:'')||'';
-  const desa=a.level7||g.locality||g.district||'';
+  const desa=a.level7||g.district||'';
   const kec=a.level6||'';
   const kab=a.level5||g.county||g.city||'';
   const pre=(label,v,re)=>v?(re.test(v)?v:label+' '+v):'';
   return [
     jalan,
-    [pre('Desa',desa,/^(desa|kel)/i),pre('Kec.',kec,/^kec/i)].filter(Boolean).join(', '),
+    [pre(/^kota/i.test(kab)?'Kel.':'Desa',desa,/^(desa|kel)/i),pre('Kec.',kec,/^kec/i)].filter(Boolean).join(', '),
     pre('Kab.',kab,/^(kab|kota)/i)
   ].filter(Boolean);
 }
