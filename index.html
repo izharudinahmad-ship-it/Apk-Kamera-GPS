@@ -26,6 +26,10 @@ footer{display:flex;justify-content:space-around;align-items:center;padding:12px
 #jepret:disabled{opacity:.3}
 .besar{flex:1;margin:0 6px;padding:14px;font-weight:600}
 #simpan{background:#ffd400;color:#000;border-color:#ffd400}
+#zoom{display:flex;justify-content:center;gap:8px;padding:8px 8px 0;flex-wrap:wrap}
+#zoom button,#zoom select{flex:none;border-radius:20px;padding:6px 12px;font-size:14px}
+#zoom button.on{background:#ffd400;border-color:#ffd400;color:#000;font-weight:700}
+#fokus{position:absolute;width:64px;height:64px;margin:-32px 0 0 -32px;border:2px solid #ffd400;border-radius:8px;pointer-events:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -44,8 +48,10 @@ footer{display:flex;justify-content:space-around;align-items:center;padding:12px
 <main>
   <canvas id="view"></canvas>
   <img id="hasil" alt="Hasil foto" hidden>
+  <div id="fokus" hidden></div>
   <div id="status">Menyiapkan kamera…</div>
 </main>
+<div id="zoom"></div>
 <footer id="modeKamera">
   <button id="gps">📍 Perbarui</button>
   <button id="jepret" aria-label="Ambil foto" disabled></button>
@@ -70,12 +76,15 @@ async function startCamera(){
   const size=+$('res').value;
   try{
     if(!navigator.mediaDevices) throw {name:'Insecure'};
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:facing},width:{ideal:size},height:{ideal:Math.round(size*3/4)}}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(lensId&&facing==='environment'?{deviceId:{exact:lensId}}:{facingMode:{ideal:facing}}),width:{ideal:size},height:{ideal:Math.round(size*3/4)}}});
     video.srcObject=stream;
     await video.play();
     status('cam','');
     $('jepret').disabled=false;
+    await findLenses();
+    await setZoom(zoom);
   }catch(e){
+    if(lensId){lensId=null;zoom=1;return startCamera()}
     status('cam',e.name==='Insecure'?'Kamera butuh alamat https://':e.name==='NotAllowedError'?'Izin kamera ditolak. Aktifkan di pengaturan browser.':'Kamera tidak bisa dibuka ('+e.name+')');
   }
 }
@@ -84,6 +93,98 @@ function stopCamera(){
   stream=null;$('jepret').disabled=true;
 }
 
+let zoom=1,crop=1,lensId=null,backs=[],rot=0;
+const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const track=()=>stream&&stream.getVideoTracks()[0];
+const zoomCap=()=>{const t=track();return t&&t.getCapabilities&&t.getCapabilities().zoom};
+const ultra=()=>backs.find(d=>/ultra/i.test(d.label));
+async function setZoom(z){
+  zoom=z;
+  const cap=zoomCap();
+  if(z<1&&!(cap&&cap.min<1)){
+    const u=ultra();
+    if(u){lensId=u.deviceId;await startCamera();return}
+  }
+  if(z>=1&&ultra()&&lensId===ultra().deviceId){lensId=null;await startCamera();return}
+  crop=Math.max(1,z);
+  if(cap){
+    const hw=Math.min(cap.max,Math.max(cap.min,z));
+    try{await track().applyConstraints({advanced:[{zoom:hw}]});crop=Math.max(1,z/hw)}catch(e){}
+  }
+  zoomUI();
+}
+function zoomUI(){
+  const box=$('zoom');box.textContent='';
+  if(!stream) return;
+  const cap=zoomCap(),list=[1,2,3];
+  if(facing==='environment'){
+    if(cap&&cap.min<1) list.unshift(Math.max(0.5,Math.round(cap.min*10)/10));
+    else if(ultra()) list.unshift(0.5);
+  }
+  for(const z of list){
+    const b=document.createElement('button');
+    b.textContent=String(z).replace('.',',')+'x';
+    if(z===zoom) b.className='on';
+    b.onclick=()=>setZoom(z);
+    box.appendChild(b);
+  }
+  if(facing==='environment'&&backs.length>1){
+    const s=document.createElement('select');s.setAttribute('aria-label','Pilih lensa');
+    const now=track().getSettings().deviceId;
+    backs.forEach((d,i)=>s.add(new Option('Lensa '+(i+1),d.deviceId,false,d.deviceId===now)));
+    s.onchange=()=>{lensId=s.value;zoom=1;startCamera()};
+    box.appendChild(s);
+  }
+}
+async function findLenses(){
+  try{backs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'&&/back|rear|environment|belakang/i.test(d.label))}catch(e){backs=[]}
+}
+// Arah HP dari sensor gerak, tetap jalan walau rotasi layar dikunci
+let phys=null;
+function onMotion(e){
+  const g=e.accelerationIncludingGravity;
+  if(!g||g.x===null) return;
+  const s=ios?-1:1,x=g.x*s,y=g.y*s;
+  if(Math.hypot(x,y)<5) return;
+  const a=Math.atan2(x,y)*180/Math.PI,q=Math.round(a/90)*90;
+  if(Math.abs(a-q)<35) phys=(q+360)%360;
+}
+addEventListener('devicemotion',onMotion);
+let asked=false;
+addEventListener('click',()=>{
+  if(!asked&&window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission){asked=true;DeviceMotionEvent.requestPermission().catch(()=>{})}
+});
+function angle(){
+  if(phys===null) return 0;
+  const scr=(screen.orientation&&screen.orientation.angle)||window.orientation||0;
+  return (phys-scr+720)%360;
+}
+// Gambar frame kamera (dengan crop zoom dan cermin kamera depan)
+function drawFrame(c,w,h){
+  const vw=video.videoWidth,vh=video.videoHeight,sw=vw/crop,sh=vh/crop;
+  c.save();
+  if(facing==='user'){c.translate(w,0);c.scale(-1,1)}
+  c.drawImage(video,(vw-sw)/2,(vh-sh)/2,sw,sh,0,0,w,h);
+  c.restore();
+}
+// Ketuk layar untuk fokus
+let fokusTimer=0;
+async function fokus(e){
+  if(blob||!stream||!video.videoWidth) return;
+  const r=view.getBoundingClientRect(),k=Math.min(r.width/view.width,r.height/view.height);
+  let x=(e.clientX-r.left-(r.width-view.width*k)/2)/(view.width*k),y=(e.clientY-r.top-(r.height-view.height*k)/2)/(view.height*k);
+  if(x<0||x>1||y<0||y>1) return;
+  const f=$('fokus');
+  f.style.left=(e.clientX-r.left)+'px';f.style.top=(e.clientY-r.top)+'px';f.hidden=false;
+  clearTimeout(fokusTimer);
+  fokusTimer=setTimeout(()=>{f.hidden=true},1500);
+  const t=track(),modes=(t.getCapabilities&&t.getCapabilities().focusMode)||[];
+  const mode=['single-shot','continuous'].find(m=>modes.includes(m));
+  if(!mode){status('cam','Kamera ini hanya mendukung fokus otomatis.');setTimeout(()=>{if(!blob)status('cam','')},2500);return}
+  if(facing==='user') x=1-x;
+  const titik={x:0.5+(x-0.5)/crop,y:0.5+(y-0.5)/crop};
+  try{await t.applyConstraints({advanced:[{focusMode:mode,pointsOfInterest:[titik]}]})}catch(err){}
+}
 const two=n=>String(n).padStart(2,'0');
 function wrap(c,text,max){
   const out=[];let cur='';
@@ -95,9 +196,9 @@ function wrap(c,text,max){
   return out;
 }
 function drawStamp(c,W,H){
-  const u=Math.min(W,H)/100,m=u*3.5,d=new Date();
+  const u=Math.min(W,H)/100*0.72,m=Math.min(W,H)*0.03,d=new Date();
   const jam=two(d.getHours())+':'+two(d.getMinutes());
-  const tgl=two(d.getDate())+'/'+two(d.getMonth()+1)+'/'+two(d.getFullYear()%100);
+  const tgl=two(d.getDate())+'/'+two(d.getMonth()+1)+'/'+d.getFullYear();
   const fs=u*3.8,lh=fs*1.3,font=s=>'700 '+s+'px system-ui,Roboto,Arial,sans-serif';
   c.font=font(fs);
   const addr=lines.flatMap(l=>wrap(c,l,W*0.82));
@@ -119,11 +220,12 @@ function render(){
   if(stream&&vw&&!blob){
     const k=Math.min(1,1280/Math.max(vw,vh)),w=Math.round(vw*k),h=Math.round(vh*k);
     if(view.width!==w||view.height!==h){view.width=w;view.height=h}
+    drawFrame(ctx,w,h);
+    const r=angle(),W=r%180?h:w,H=r%180?w:h;
     ctx.save();
-    if(facing==='user'){ctx.translate(w,0);ctx.scale(-1,1)}
-    ctx.drawImage(video,0,0,w,h);
+    ctx.translate(w/2,h/2);ctx.rotate(r*Math.PI/180);ctx.translate(-W/2,-H/2);
+    drawStamp(ctx,W,H);
     ctx.restore();
-    drawStamp(ctx,w,h);
   }
   requestAnimationFrame(render);
 }
@@ -132,32 +234,32 @@ function capture(){
   const vw=video.videoWidth,vh=video.videoHeight;
   if(!vw) return;
   const k=Math.min(1,+$('res').value/Math.max(vw,vh));
+  const w=Math.round(vw*k),hh=Math.round(vh*k),r=angle();
   const c=document.createElement('canvas');
-  c.width=Math.round(vw*k);c.height=Math.round(vh*k);
+  c.width=r%180?hh:w;c.height=r%180?w:hh;
   const x=c.getContext('2d');
   x.save();
-  if(facing==='user'){x.translate(c.width,0);x.scale(-1,1)}
-  x.drawImage(video,0,0,c.width,c.height);
+  x.translate(c.width/2,c.height/2);x.rotate(-r*Math.PI/180);x.translate(-w/2,-hh/2);
+  drawFrame(x,w,hh);
   x.restore();
   drawStamp(x,c.width,c.height);
   c.toBlob(b=>{
     if(!b) return status('cam','Gagal mengambil foto, coba resolusi lebih rendah.');
     blob=b;url=URL.createObjectURL(b);
     $('hasil').src=url;$('hasil').hidden=false;view.hidden=true;
-    $('modeKamera').hidden=true;$('modeHasil').hidden=false;
+    $('modeKamera').hidden=true;$('modeHasil').hidden=false;$('zoom').hidden=true;$('fokus').hidden=true;
     status('cam','Ukuran foto: '+c.width+' × '+c.height+' px');
   },'image/jpeg',0.92);
 }
 function retake(){
   URL.revokeObjectURL(url);blob=null;
   $('hasil').hidden=true;view.hidden=false;
-  $('modeKamera').hidden=false;$('modeHasil').hidden=true;
+  $('modeKamera').hidden=false;$('modeHasil').hidden=true;$('zoom').hidden=false;
   status('cam','');
 }
 async function save(){
   const d=new Date(),name='Foto_'+d.getFullYear()+two(d.getMonth()+1)+two(d.getDate())+'_'+two(d.getHours())+two(d.getMinutes())+two(d.getSeconds())+'.jpg';
   const file=new File([blob],name,{type:'image/jpeg'});
-  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   if(ios&&navigator.canShare&&navigator.canShare({files:[file]})){
     try{await navigator.share({files:[file]})}catch(e){}
     return;
@@ -223,7 +325,8 @@ setInterval(()=>lookup(false),5000);
 $('jepret').onclick=capture;
 $('ulang').onclick=retake;
 $('simpan').onclick=save;
-$('balik').onclick=()=>{facing=facing==='user'?'environment':'user';startCamera()};
+$('balik').onclick=()=>{facing=facing==='user'?'environment':'user';lensId=null;zoom=1;startCamera()};
+view.onclick=fokus;
 $('res').onchange=()=>{if(!blob) startCamera()};
 $('gps').onclick=()=>{manual=false;lastPos=null;lastReq=0;status('gps','Memperbarui lokasi…');if(pos) lookup(true)};
 $('edit').onclick=()=>{
